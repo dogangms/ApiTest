@@ -314,97 +314,132 @@ def get_options_data(symbol):
         fallback_options = get_options_fallback_data(symbol)
         return jsonify(fallback_options)
 
-def get_options_fallback_data(symbol):
-    """Generate fallback options data when API fails"""
-    symbol_upper = symbol.upper()
-    
-    # Get base stock price for realistic option strikes
-    stock_price = 100.0  # Default
-    if symbol_upper == 'TSLA':
-        stock_price = 185.75
-    elif symbol_upper == 'AAPL':
-        stock_price = 175.50
-    elif symbol_upper == 'GOOGL':
-        stock_price = 142.30
-    elif symbol_upper == 'MSFT':
-        stock_price = 415.20
-    elif symbol_upper == 'AMZN':
-        stock_price = 145.90
-    
-    # Generate realistic option strikes around the stock price
-    strikes = []
-    for i in range(-5, 6):  # 11 strikes total
-        strike = round(stock_price + (i * stock_price * 0.05), 2)  # 5% intervals
-        strikes.append(strike)
-    
-    # Generate next Friday as expiration date
-    from datetime import datetime, timedelta
+# Stock price lookup for fallback data
+FALLBACK_STOCK_PRICES = {
+    'TSLA': 185.75,
+    'AAPL': 175.50,
+    'GOOGL': 142.30,
+    'MSFT': 415.20,
+    'AMZN': 145.90,
+}
+
+
+def _calculate_option_price_and_volume(moneyness, stock_price, strike, option_type, index):
+    """Calculate option price and volume based on moneyness and option type.
+
+    Args:
+        moneyness: ratio of strike to stock price
+        stock_price: current stock price
+        strike: option strike price
+        option_type: 'call' or 'put'
+        index: position in strike list (affects volume)
+
+    Returns:
+        tuple of (last_price, volume, base_iv)
+    """
+    if option_type == 'call':
+        if moneyness < 0.95:  # Deep in the money
+            last_price = max(stock_price - strike, 0) + 2.50
+            volume = 150 + index * 20
+        elif moneyness < 1.05:  # Near the money
+            last_price = 5.50 + (1.0 - moneyness) * 10
+            volume = 300 + index * 30
+        else:  # Out of the money
+            last_price = max(0.25, 8.0 - (moneyness - 1.0) * 20)
+            volume = 50 + index * 10
+        base_iv = 0.20
+        iv_sensitivity = 0.15
+    else:  # put
+        if moneyness > 1.05:  # Deep in the money
+            last_price = max(strike - stock_price, 0) + 2.00
+            volume = 120 + index * 15
+        elif moneyness > 0.95:  # Near the money
+            last_price = 4.25 + (moneyness - 1.0) * 8
+            volume = 250 + index * 25
+        else:  # Out of the money
+            last_price = max(0.15, 6.0 - (1.0 - moneyness) * 15)
+            volume = 40 + index * 8
+        base_iv = 0.18
+        iv_sensitivity = 0.12
+
+    implied_volatility = round(base_iv + abs(moneyness - 1.0) * iv_sensitivity, 4)
+    return last_price, volume, implied_volatility
+
+
+def _generate_option_contracts(symbol, strikes, stock_price, expiration_date, option_type):
+    """Generate a list of option contracts for a given type (call or put).
+
+    Args:
+        symbol: stock symbol (uppercase)
+        strikes: list of strike prices
+        stock_price: current stock price
+        expiration_date: datetime object for expiration
+        option_type: 'call' or 'put'
+
+    Returns:
+        list of option contract dictionaries
+    """
+    type_code = 'C' if option_type == 'call' else 'P'
+    contracts = []
+
+    for i, strike in enumerate(strikes):
+        moneyness = strike / stock_price
+        last_price, volume, implied_volatility = _calculate_option_price_and_volume(
+            moneyness, stock_price, strike, option_type, i
+        )
+
+        contracts.append({
+            'contractSymbol': f'{symbol}{expiration_date.strftime("%y%m%d")}{type_code}{int(strike*1000):08d}',
+            'strike': strike,
+            'lastPrice': round(last_price, 2),
+            'bid': round(last_price * 0.95, 2),
+            'ask': round(last_price * 1.05, 2),
+            'volume': volume,
+            'openInterest': volume * 2,
+            'impliedVolatility': implied_volatility
+        })
+
+    return contracts
+
+
+def _get_next_friday():
+    """Get the next Friday date from today."""
     today = datetime.now()
     days_ahead = 4 - today.weekday()  # Friday is weekday 4
     if days_ahead <= 0:  # Target day already happened this week
         days_ahead += 7
-    next_friday = today + timedelta(days_ahead)
+    return today + timedelta(days_ahead)
+
+
+def get_options_fallback_data(symbol):
+    """Generate fallback options data when API fails."""
+    symbol_upper = symbol.upper()
+
+    # Get base stock price for realistic option strikes
+    stock_price = FALLBACK_STOCK_PRICES.get(symbol_upper, 100.0)
+
+    # Generate realistic option strikes around the stock price (11 strikes at 5% intervals)
+    strikes = [round(stock_price + (i * stock_price * 0.05), 2) for i in range(-5, 6)]
+
+    # Get next Friday as expiration date
+    next_friday = _get_next_friday()
     expiration_date = next_friday.strftime('%Y-%m-%d')
-    
-    # Generate demo calls data
-    calls = []
-    for i, strike in enumerate(strikes):
-        moneyness = strike / stock_price  # How far in/out of money
-        if moneyness < 0.95:  # Deep in the money
-            last_price = max(stock_price - strike, 0) + 2.50
-            volume = 150 + i * 20
-        elif moneyness < 1.05:  # Near the money
-            last_price = 5.50 + (1.0 - moneyness) * 10
-            volume = 300 + i * 30
-        else:  # Out of the money
-            last_price = max(0.25, 8.0 - (moneyness - 1.0) * 20)
-            volume = 50 + i * 10
-        
-        calls.append({
-            'contractSymbol': f'{symbol_upper}{next_friday.strftime("%y%m%d")}C{int(strike*1000):08d}',
-            'strike': strike,
-            'lastPrice': round(last_price, 2),
-            'bid': round(last_price * 0.95, 2),
-            'ask': round(last_price * 1.05, 2),
-            'volume': volume,
-            'openInterest': volume * 2,
-            'impliedVolatility': round(0.20 + abs(moneyness - 1.0) * 0.15, 4)
-        })
-    
-    # Generate demo puts data
-    puts = []
-    for i, strike in enumerate(strikes):
-        moneyness = strike / stock_price
-        if moneyness > 1.05:  # Deep in the money
-            last_price = max(strike - stock_price, 0) + 2.00
-            volume = 120 + i * 15
-        elif moneyness > 0.95:  # Near the money
-            last_price = 4.25 + (moneyness - 1.0) * 8
-            volume = 250 + i * 25
-        else:  # Out of the money
-            last_price = max(0.15, 6.0 - (1.0 - moneyness) * 15)
-            volume = 40 + i * 8
-        
-        puts.append({
-            'contractSymbol': f'{symbol_upper}{next_friday.strftime("%y%m%d")}P{int(strike*1000):08d}',
-            'strike': strike,
-            'lastPrice': round(last_price, 2),
-            'bid': round(last_price * 0.95, 2),
-            'ask': round(last_price * 1.05, 2),
-            'volume': volume,
-            'openInterest': volume * 2,
-            'impliedVolatility': round(0.18 + abs(moneyness - 1.0) * 0.12, 4)
-        })
-    
+
+    # Generate option contracts
+    calls = _generate_option_contracts(symbol_upper, strikes, stock_price, next_friday, 'call')
+    puts = _generate_option_contracts(symbol_upper, strikes, stock_price, next_friday, 'put')
+
     return {
         'success': True,
         'symbol': symbol_upper,
         'expiration_date': expiration_date,
-        'calls': calls[:10],  # Limit to 10
-        'puts': puts[:10],   # Limit to 10
-        'available_dates': [expiration_date, 
-                          (next_friday + timedelta(days=7)).strftime('%Y-%m-%d'),
-                          (next_friday + timedelta(days=14)).strftime('%Y-%m-%d')],
+        'calls': calls[:10],
+        'puts': puts[:10],
+        'available_dates': [
+            expiration_date,
+            (next_friday + timedelta(days=7)).strftime('%Y-%m-%d'),
+            (next_friday + timedelta(days=14)).strftime('%Y-%m-%d')
+        ],
         'data_source': 'Demo Data (Yahoo Finance Options temporarily unavailable)',
         'note': 'This is demo options data. Yahoo Finance Options API is currently unavailable. Please try again later for real data.'
     }
