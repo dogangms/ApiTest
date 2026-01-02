@@ -10,12 +10,13 @@ import pandas as pd
 import plotly.graph_objs as go
 import plotly.utils
 import time
+from config import Config
 
 app = Flask(__name__)
 CORS(app)
 
-# Configuration
-app.config['SECRET_KEY'] = 'your-secret-key-here'
+# Load configuration from Config class (uses environment variables)
+app.config.from_object(Config)
 
 # Cache for stock data to reduce API calls
 stock_cache = {}
@@ -338,7 +339,6 @@ def get_options_fallback_data(symbol):
         strikes.append(strike)
     
     # Generate next Friday as expiration date
-    from datetime import datetime, timedelta
     today = datetime.now()
     days_ahead = 4 - today.weekday()  # Friday is weekday 4
     if days_ahead <= 0:  # Target day already happened this week
